@@ -159,7 +159,16 @@ def handle_voice(canvas: DrawingCanvas, ui: UIManager) -> tuple[bool, str | None
 
 def main() -> None:
     app_settings = AppSettings.load()
-    camera = ThreadedCamera(CameraSettings(CAMERA_INDEX, CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS, FLIP_CAMERA)).start()
+    try:
+        camera = ThreadedCamera(CameraSettings(CAMERA_INDEX, CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS, FLIP_CAMERA)).start()
+    except RuntimeError as e:
+        print(str(e))
+        print()
+        print("macOS tips:")
+        print("- System Settings → Privacy & Security → Camera → enable for Terminal/Cursor/Python")
+        print("- If another app is using the webcam, quit it and retry.")
+        return
+
     print(f"Camera running at: {camera.width}x{camera.height}@{CAMERA_FPS}")
 
     tracker = HandTracker()

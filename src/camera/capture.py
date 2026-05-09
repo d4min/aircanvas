@@ -24,7 +24,7 @@ class ThreadedCamera:
 
     def __init__(self, settings: CameraSettings) -> None:
         self.settings = settings
-        self.capture = cv2.VideoCapture(settings.index)
+        self.capture = self._open_capture(settings.index)
         self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, settings.width)
         self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, settings.height)
         self.capture.set(cv2.CAP_PROP_FPS, settings.fps)
@@ -35,6 +35,37 @@ class ThreadedCamera:
         self._ok = False
         self._running = False
         self._thread: Optional[threading.Thread] = None
+        if not self.capture or not self.capture.isOpened():
+            raise RuntimeError(
+                "Could not open a camera device. "
+                "Close apps using the camera (Zoom/Meet/OBS) and grant camera permissions "
+                "to your Terminal/IDE in macOS System Settings → Privacy & Security → Camera."
+            )
+
+    def _open_capture(self, preferred_index: int) -> cv2.VideoCapture:
+        """
+        Try a few indices/backends. On macOS, AVFoundation tends to be most reliable.
+        """
+        candidates: list[tuple[int, int | None]] = []
+        if hasattr(cv2, "CAP_AVFOUNDATION"):
+            for idx in (preferred_index, 0, 1, 2, 3):
+                candidates.append((idx, cv2.CAP_AVFOUNDATION))
+        for idx in (preferred_index, 0, 1, 2, 3):
+            candidates.append((idx, None))
+
+        last = None
+        for idx, backend in candidates:
+            last = (idx, backend)
+            cap = cv2.VideoCapture(idx) if backend is None else cv2.VideoCapture(idx, backend)
+            if cap and cap.isOpened():
+                return cap
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+        idx, backend = last if last else (preferred_index, None)
+        return cv2.VideoCapture(idx) if backend is None else cv2.VideoCapture(idx, backend)
 
     def start(self) -> "ThreadedCamera":
         self._running = True

@@ -11,6 +11,10 @@ AirCanvas transforms your webcam into an interactive digital canvas, allowing yo
 
 The project demonstrates how computer vision can be used to create natural human-computer interfaces, enabling creative expression without physical input devices.
 
+## Demo
+
+- **Video**: see `demo.mp4`
+
 ## Installation
 
 ### Prerequisites
@@ -44,6 +48,26 @@ The project demonstrates how computer vision can be used to create natural human
    ```
    python src/main.py
    ```
+
+### `pyaudio` troubleshooting
+
+Voice commands require `pyaudio`, which may need OS-level dependencies.
+
+- **macOS**:
+
+  ```
+  brew install portaudio
+  pip install pyaudio
+  ```
+
+- **Ubuntu / Debian**:
+
+  ```
+  sudo apt-get update
+  sudo apt-get install -y portaudio19-dev python3-dev
+  pip install pyaudio
+  ```
+
 ## Usage
 
 AirCanvas recognises different hand gestures to control drawing functions:
@@ -86,6 +110,23 @@ The audio recognition runs in a separate thread, allowing it to listen for comma
 
 #### Contributor Acknowledgment
 Special thanks to [@AlexCaranha](https://github.com/AlexCaranha) for implementing the speech recognition functionality.
+
+## Documentation site (GitHub Pages)
+
+This repo includes a MkDocs site under `docs/` and a workflow that deploys it to **GitHub Pages** on pushes to `main`.
+
+### Enable GitHub Pages
+
+1. In GitHub, go to **Settings → Pages**
+2. Under **Build and deployment**, set **Source** to **GitHub Actions**
+3. Push to `main` (or run the workflow manually via **Actions**)
+
+### Local docs preview
+
+```
+pip install mkdocs mkdocs-material
+mkdocs serve
+```
 
 ## Implementation Progress
 

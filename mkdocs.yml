@@ -1,0 +1,31 @@
+site_name: AirCanvas
+site_description: Draw in the air using hand gestures (OpenCV + MediaPipe)
+repo_name: aircanvas
+repo_url: https://github.com/d4min/aircanvas
+
+theme:
+  name: material
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - toc:
+      permalink: true
+
+nav:
+  - Overview: index.md
+  - Getting started:
+      - Install: getting-started/install.md
+      - Run: getting-started/run.md
+  - Usage:
+      - Gestures: usage/gestures.md
+      - Voice commands: usage/voice.md
+      - Tips: usage/tips.md
+  - Internals:
+      - Architecture: internals/architecture.md
+  - Changelog: changelog.md

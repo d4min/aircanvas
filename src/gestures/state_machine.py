@@ -95,10 +95,11 @@ class GestureStateMachine:
         right_click = False
         scroll_delta = 0
 
-        if fist:
+        if open_palm:
+            # Teacher UX: an open palm is the universal safe/paused gesture.
             self.state = GestureState.PAUSED
             self._pinch_started_at = None
-        elif open_palm:
+        elif fist:
             self.state = GestureState.HOVER
             self._pinch_started_at = None
         elif two_finger:
@@ -182,14 +183,14 @@ class GestureStateMachine:
             return "Right Click"
         return {
             GestureState.IDLE: "Idle",
-            GestureState.HOVER: "Hover",
+            GestureState.HOVER: "Ready",
             GestureState.POINT: "Point",
             GestureState.CLICK_READY: "Pinch Ready",
             GestureState.CLICK: "Click",
             GestureState.DRAG: "Drag",
             GestureState.SCROLL: "Scroll",
             GestureState.DRAW: "Air Draw",
-            GestureState.PAUSED: "Paused",
+            GestureState.PAUSED: "Open Palm Pause",
         }[state]
 
 # TODO(ai): Feed GestureEvent sequences into a temporal transformer/LSTM for

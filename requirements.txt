@@ -1,5 +1,5 @@
 opencv-python>=4.8.0
-mediapipe>=0.10.0
+mediapipe==0.10.14; python_version < "3.13"
 numpy>=1.24.0
 pyaudio>=0.2.14
 speechrecognition>=3.14.2

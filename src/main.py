@@ -4,7 +4,7 @@ from config import *
 from hand_tracker import HandTracker
 from gesture import GestureRecogniser, GestureType
 from drawing import DrawingCanvas, Tools
-from ui import UIManager
+from ui import UIManager, TOOL_PANEL_W
 import time
 from colours import Colours
 import threading
@@ -48,14 +48,42 @@ class PointSmoother:
 
 
 def initialise_camera():
-    cap = cv2.VideoCapture(0)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH,  CAMERA_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
-    cap.set(cv2.CAP_PROP_FPS,          CAMERA_FPS)
-    actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    print(f"Camera running at: {actual_w}x{actual_h}")
-    return cap, actual_w, actual_h
+    """
+    Try to open a webcam with a few common indices/backends.
+    On macOS, AVFoundation tends to be the most reliable backend.
+    """
+    candidates = []
+    # Prefer AVFoundation on macOS if available
+    if hasattr(cv2, "CAP_AVFOUNDATION"):
+        candidates.extend([(0, cv2.CAP_AVFOUNDATION), (1, cv2.CAP_AVFOUNDATION), (2, cv2.CAP_AVFOUNDATION)])
+    # Fallback: default backend
+    candidates.extend([(0, None), (1, None), (2, None), (3, None)])
+
+    last_err = None
+    for idx, backend in candidates:
+        cap = cv2.VideoCapture(idx) if backend is None else cv2.VideoCapture(idx, backend)
+        if not cap or not cap.isOpened():
+            last_err = f"index={idx} backend={backend}"
+            try:
+                cap.release()
+            except Exception:
+                pass
+            continue
+
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH,  CAMERA_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+        cap.set(cv2.CAP_PROP_FPS,          CAMERA_FPS)
+        actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        print(f"Camera opened (index={idx}, backend={backend}). Running at: {actual_w}x{actual_h}")
+        return cap, actual_w, actual_h
+
+    raise RuntimeError(
+        "Could not open a camera. "
+        "Make sure the OS granted camera permission to your Terminal/IDE, "
+        "and close other apps using the camera (Zoom/Meet/OBS). "
+        f"Last attempt: {last_err}"
+    )
 
 
 def audio_recognition():
@@ -92,12 +120,22 @@ def main():
     global last_recognized_word, working_recognizer
     last_audio_command = None
 
-    cap, cam_w, cam_h = initialise_camera()
+    try:
+        cap, cam_w, cam_h = initialise_camera()
+    except RuntimeError as e:
+        print(str(e))
+        print()
+        print("macOS tips:")
+        print("- System Settings → Privacy & Security → Camera → enable access for Terminal/Cursor/Python")
+        print("- If you're on macOS Sonoma+, also check: Privacy & Security → Microphone (if using voice)")
+        print("- Re-run after granting permission.")
+        return
     tracker            = HandTracker()
     gesture_rec        = GestureRecogniser()
     canvas             = DrawingCanvas(cam_w, cam_h)
     ui                 = UIManager(cam_w, cam_h)
     smoother           = PointSmoother(alpha=0.40)
+    center             = (cam_w // 2, cam_h // 2)
 
     canvas.set_colour(ui.selected_colour)
     canvas.thickness        = ui.get_brush_size()
@@ -108,6 +146,11 @@ def main():
 
     audio_thread = threading.Thread(target=audio_recognition, daemon=True)
     audio_thread.start()
+
+    # ── text entry state ──────────────────────────────────────────────────────
+    text_mode   = False
+    text_buffer = ""
+    text_anchor = None  # baseline-left point for placement
 
     while True:
         success, frame = cap.read()
@@ -154,6 +197,17 @@ def main():
         if finger_tip:
             if is_selecting:
                 canvas.stop_drawing()
+                # Drag text objects while selecting (pointing)
+                if not text_mode:
+                    hit = canvas.hit_test_text(finger_tip)
+                    if hit is not None:
+                        if hit != canvas.selected_text_idx:
+                            canvas.start_drag_text(hit, finger_tip)
+                        else:
+                            # start drag if not already dragging
+                            if getattr(canvas, "_dragging_text_idx", None) is None:
+                                canvas.start_drag_text(hit, finger_tip)
+                        canvas.drag_text(finger_tip)
 
             elif gesture == GestureType.DRAW:
                 canvas.set_tool(Tools.PEN)
@@ -180,6 +234,10 @@ def main():
         else:
             canvas.stop_drawing()
             smoother.reset()
+            canvas.stop_drag_text()
+
+        if not is_selecting:
+            canvas.stop_drag_text()
 
         # ── voice commands ────────────────────────────────────────────────────
         if last_recognized_word:
@@ -236,9 +294,67 @@ def main():
                 is_selecting=is_selecting,
                 gesture_label=hint)
 
+        # text entry preview
+        if text_mode:
+            anchor = text_anchor or (center[0] - 120, center[1])
+            preview = text_buffer if text_buffer else "_"
+            cv2.putText(frame, preview, anchor,
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+                        canvas.current_colour.value, 2, cv2.LINE_AA)
+            ui.draw_text(frame, "Typing… Enter=place  Esc=cancel",
+                         x=TOOL_PANEL_W + 10, y=60,
+                         font_scale=0.52, color=(220, 220, 220), thickness=1)
+
         cv2.imshow("AirCanvas", frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
+        key = cv2.waitKey(1) & 0xFF
+
+        # quit
+        if key == ord("q"):
             break
+
+        # enter text mode
+        if not text_mode and key == ord("t"):
+            text_mode   = True
+            text_buffer = ""
+            text_anchor = finger_tip if finger_tip else (center[0] - 120, center[1])
+            ui.toast("Type text, Enter=place, Esc=cancel", (200, 200, 200))
+            continue
+
+        # text mode input
+        if text_mode:
+            if key == 27:  # Esc
+                text_mode = False
+                text_buffer = ""
+                text_anchor = None
+                ui.toast("Text cancelled", (120, 120, 120))
+                continue
+
+            if key in (10, 13):  # Enter
+                placed = canvas.add_text(text_buffer, text_anchor or (center[0] - 120, center[1]))
+                ui.toast("Text placed (point to drag, +/- to resize)", (200, 200, 200) if placed else (120, 120, 120))
+                text_mode = False
+                text_buffer = ""
+                text_anchor = None
+                continue
+
+            if key in (8, 127):  # Backspace
+                text_buffer = text_buffer[:-1]
+            elif 32 <= key <= 126:
+                text_buffer += chr(key)
+            continue
+
+        # resize selected text
+        if key in (ord("-"), ord("_")):
+            if canvas.adjust_selected_text_size(-0.10):
+                ui.toast("Text size -", (200, 200, 200))
+        elif key in (ord("+"), ord("=")):
+            if canvas.adjust_selected_text_size(+0.10):
+                ui.toast("Text size +", (200, 200, 200))
+
+        # quick undo
+        if key == ord("z"):
+            did = canvas.undo()
+            ui.toast("Undo" if did else "Nothing to undo", (200, 200, 200))
 
     cap.release()
     cv2.destroyAllWindows()

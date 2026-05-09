@@ -1,115 +1,141 @@
-# AirCanvas
-AirCanvas is a computer vision project that lets you draw using hand gestures. Built with OpenCV and MediaPipe, it tracks your hand movements to simulate basic painting—like MS Paint, but without a mouse.
+# AirCanvas (Computer Vision Mini Project)
 
-## About
+AirCanvas is a student-friendly computer vision project that turns your webcam into a **gesture-controlled drawing app**. Instead of a mouse, you “draw in the air” and the system converts hand landmarks into strokes on a digital canvas.
 
-AirCanvas transforms your webcam into an interactive digital canvas, allowing you to create art using just your hand gestures in the air. The application uses:
+Built with:
 
-- **MediaPipe** for real-time hand tracking and gesture recognition
-- **OpenCV** for image processing and drawing operations
-- **Computer Vision** techniques to interpret hand movements as drawing commands
-
-The project demonstrates how computer vision can be used to create natural human-computer interfaces, enabling creative expression without physical input devices.
+- **MediaPipe Hands**: real-time hand landmark detection (21 keypoints)
+- **OpenCV**: camera capture, rendering UI, and drawing on the canvas
+- **SpeechRecognition** (optional): simple voice commands (clear/exit/colour)
 
 ## Demo
 
 - **Video**: see `demo.mp4`
 
-## Installation
+## Quick start (one command)
+
+```bash
+chmod +x start.sh
+./start.sh
+```
+
+## Installation (manual)
 
 ### Prerequisites
-- Python 3.8 or higher
-- Webcam or camera
+
+- Python 3.8+
+- A webcam/camera
 
 ### Setup
-1. Clone the repository:
-   ```
-   git clone https://github.com/d4min/aircanvas.git
-   cd aircanvas
-   ```
 
-2. Create a virtual environment (recommended):
-   ```
-   # Using conda
-   conda create -n aircanvas python=3.8
-   conda activate aircanvas
-   
-   # Or using venv
-   python -m venv aircanvas
-   source aircanvas/bin/activate  # On Windows: aircanvas\Scripts\activate
-   ```
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python src/main.py
+```
 
-3. Install the required packages:
-   ```
-   pip install -r requirements.txt
-   ```
-
-4. Run the application:
-   ```
-   python src/main.py
-   ```
-
-### `pyaudio` troubleshooting
+### `pyaudio` troubleshooting (voice commands)
 
 Voice commands require `pyaudio`, which may need OS-level dependencies.
 
 - **macOS**:
 
-  ```
-  brew install portaudio
-  pip install pyaudio
-  ```
+```bash
+brew install portaudio
+python -m pip install pyaudio
+```
 
 - **Ubuntu / Debian**:
 
-  ```
-  sudo apt-get update
-  sudo apt-get install -y portaudio19-dev python3-dev
-  pip install pyaudio
-  ```
+```bash
+sudo apt-get update
+sudo apt-get install -y portaudio19-dev python3-dev
+python -m pip install pyaudio
+```
 
-## Usage
+## How it works (computer vision pipeline)
 
-AirCanvas recognises different hand gestures to control drawing functions:
+At a high level, AirCanvas is a real-time loop:
 
-### Drawing Gesture
+1. Read a frame from the webcam
+2. Detect the hand and extract **landmarks**
+3. Classify a **gesture state** (SELECT / DRAW / ERASE)
+4. Convert the fingertip position into **drawing actions**
+5. Render the UI overlays + composited output frame
 
-Make a pinch gesture with your index finger and thumb to draw. Move your hand while maintaining the pinch to create lines and shapes.
+### Architecture diagram
 
-![Demonstration of Pinch Gesture](images/pinch.png)
+```mermaid
+flowchart LR
+  A[Webcam frame\n(OpenCV VideoCapture)] --> B[Hand tracking\nMediaPipe Hands]
+  B --> C[Landmarks (21 points)\n(x,y) in image coordinates]
+  C --> D[Gesture recogniser\nSELECT / DRAW / ERASE]
+  C --> E[Index fingertip\npoint (smoothed)]
+  D --> F[Action router\nselect / paint / erase]
+  E --> F
+  F --> G[DrawingCanvas\nstrokes on separate canvas]
+  G --> H[Composite\ncamera + canvas mask]
+  H --> I[UI overlay\npalette + tools + status]
+  I --> J[Display window\ncv2.imshow]
+```
 
-### Select Gesture
+### What “gesture recognition” means here
 
-Point with your index finger to select colors from the palette on the right side of the screen.
+MediaPipe gives you landmarks; gesture recognition is the “logic layer” that turns those landmarks into discrete states:
 
-![Demonstration of Select Gesture](images/select.png)
+- **SELECT**: point with index finger to interact with UI (colour/tool/size)
+- **DRAW**: a deliberate “pen hold” posture (pinch + index extended) to paint
+- **ERASE**: open palm to erase
 
+To make it usable in real life, the recogniser applies:
 
-### Erase Gesture
+- **Normalization**: thresholds relative to hand size (robust to distance)
+- **Hysteresis**: separate “enter/exit” thresholds (reduces flicker)
+- **Temporal smoothing**: stable decisions over multiple frames
 
-Show an open palm to erase. A circle will appear around your index finger showing the eraser size.
+## Usage (gestures)
 
-![Demonstration of Erase Gesture](images/erase.png)
+### Draw (pen hold)
 
+Pinch your index finger and thumb and keep your index finger extended to draw.
 
-### Controls and Features
-- **Colour Palette**: Located on the right side of the screen
-- **Current Colour**: Displayed in the top-left corner
-- **Exit**: Press 'q' to quit the application
+![Pinch gesture](images/pinch.png)
 
-### Audio Recognition 
+### Select (UI interaction)
 
-AirCanvas includes an audio recognition feature that allows you to control the application using voice commands. This feature leverages the `speech_recognition` library to interpret spoken words and execute corresponding actions within the application.
+Point with your index finger to select colours/tools/brush size.
 
-### Supported Commands
-- **"Clear"**: Clears the canvas.
-- **"Exit"**: Closes the application.
-- **"Blue", "Red", "Green", "Yellow", "White"**: Changes the drawing color to the specified color.
+![Select gesture](images/select.png)
 
-The audio recognition runs in a separate thread, allowing it to listen for commands continuously while you draw.
+### Erase
 
-#### Contributor Acknowledgment
-Special thanks to [@AlexCaranha](https://github.com/AlexCaranha) for implementing the speech recognition functionality.
+Show an open palm to erase. A circle indicates eraser size.
+
+![Erase gesture](images/erase.png)
+
+### Controls
+
+- Press **`q`** to quit
+
+## Project structure (where to look first)
+
+- `src/main.py`: main loop, orchestration, UI + canvas composition
+- `src/hand_tracker.py`: MediaPipe wrapper that returns landmarks
+- `src/gesture.py`: gesture classification + smoothing/hysteresis
+- `src/drawing.py`: canvas strokes, tools (pen/eraser), clear
+- `src/ui.py`: palette/tools/slider UI + dwell selection
+- `src/config.py`: camera + tracking constants
+- `src/colours.py`: colour definitions
+
+## Ideas for students (easy extensions)
+
+- Add **save/load** (export canvas as PNG)
+- Add **shape tools** (rectangle/circle/line)
+- Add **undo/redo** (store stroke segments)
+- Add **handedness** (support left-hand mode)
+- Add a **calibration screen** (tune thresholds interactively)
 
 ## Documentation site (GitHub Pages)
 
@@ -123,43 +149,11 @@ This repo includes a MkDocs site under `docs/` and a workflow that deploys it to
 
 ### Local docs preview
 
-```
-pip install -r requirements-docs.txt
+```bash
+python -m pip install -r requirements-docs.txt
 python -m mkdocs serve
 ```
 
-## Implementation Progress
+## Credits
 
-### Phase 1: Setup ✅
-- [x] Project structure setup
-- [x] Dependencies installation
-- [x] Camera integration
-- [x] Basic configuration
-
-### Phase 2: Hand Tracking ✅
-- [x] MediaPipe integration
-- [x] Landmark detection
-- [x] Coordinate system
-- [x] Real-time tracking
-
-### Phase 3: Gesture System ✅
-- [x] Basic gesture detection
-- [x] Gesture states
-- [x] Action mapping
-- [x] Gesture refinement
-
-### Phase 4: Canvas System ✅
-- [x] Drawing implementation
-- [x] Color system
-
-### Phase 5: Features 🔄
-- [x] Audio commands
-- [ ] Tool panel
-- [ ] Save/Load system
-- [ ] Shapes e.g. Rectangle, Circle
-- [ ] Pen thickness
-
-### Legend
-✅ Complete
-🔄 In Progress
-⏳ Planned
+- Voice recognition feature: thanks to [@AlexCaranha](https://github.com/AlexCaranha)

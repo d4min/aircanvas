@@ -69,16 +69,16 @@ At a high level, AirCanvas is a real-time loop:
 
 ```mermaid
 flowchart LR
-  A[Webcam frame\n(OpenCV VideoCapture)] --> B[Hand tracking\nMediaPipe Hands]
-  B --> C[Landmarks (21 points)\n(x,y) in image coordinates]
-  C --> D[Gesture recogniser\nSELECT / DRAW / ERASE]
-  C --> E[Index fingertip\npoint (smoothed)]
-  D --> F[Action router\nselect / paint / erase]
+  A[Webcam frame] --> B[Hand tracking]
+  B --> C[21 Landmarks]
+  C --> D[Gesture recogniser]
+  C --> E[Fingertip position]
+  D --> F[Action router]
   E --> F
-  F --> G[DrawingCanvas\nstrokes on separate canvas]
-  G --> H[Composite\ncamera + canvas mask]
-  H --> I[UI overlay\npalette + tools + status]
-  I --> J[Display window\ncv2.imshow]
+  F --> G[DrawingCanvas]
+  G --> H[Composite frame]
+  H --> I[UI overlay]
+  I --> J[Display window]
 ```
 
 ### What “gesture recognition” means here

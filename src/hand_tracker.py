@@ -1,117 +1,67 @@
-import mediapipe as mp 
+"""MediaPipe hand tracker wrapper.
+
+The tracker now returns clean landmark data only; premium UI rendering happens in
+ui.py/dashboard.py instead of drawing raw landmark skeletons on top of the UX.
+"""
+
+from __future__ import annotations
+
 import cv2
-from config import *
+import mediapipe as mp
+
+from config import MAX_HANDS, MIN_DETECTION_CONFIDENCE, MIN_TRACKING_CONFIDENCE
+from tracking.hand import HandFrame
+
 
 class HandTracker:
-    def __init__(self):
-        # initialise mediapipe hands
+    def __init__(self) -> None:
         self.mp_hands = mp.solutions.hands
         self.hands = self.mp_hands.Hands(
-            max_num_hands = MAX_HANDS,
-            min_detection_confidence = MIN_DETECTION_CONFIDENCE,
-            min_tracking_confidence = MIN_TRACKING_CONFIDENCE
+            max_num_hands=MAX_HANDS,
+            min_detection_confidence=MIN_DETECTION_CONFIDENCE,
+            min_tracking_confidence=MIN_TRACKING_CONFIDENCE,
+            model_complexity=0,
         )
-        self.mp_draw = mp.solutions.drawing_utils
+        self.results = None
 
-        # track previous postiions for smoothing
-        self.prev_positions = {}
-
-    def find_hands(self, frame, draw=True):
-        # Convert BGR to RGB
+    def find_hands(self, frame, draw: bool = False):
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    
-        # Process the frame
+        rgb_frame.flags.writeable = False
         self.results = self.hands.process(rgb_frame)
-    
-        if self.results.multi_hand_landmarks:
-            for hand_landmarks in self.results.multi_hand_landmarks:
-                if draw:
-                    landmarks_style = self.mp_draw.DrawingSpec(
-                        color=(255, 255, 255),  # White
-                        thickness=2,
-                        circle_radius=6
-                    )
-                    connections_style = self.mp_draw.DrawingSpec(
-                        color=(255, 255, 255),  # White
-                        thickness=1,
-                        circle_radius=2
-                    )
-
-                    self.mp_draw.draw_landmarks(
-                        frame,
-                        hand_landmarks,
-                        self.mp_hands.HAND_CONNECTIONS,
-                        landmarks_style,
-                        connections_style
-                    )
-                    
         return frame
-    
-    def get_hand_position(self, frame, hand_number=0):
-        landmark_list = []
 
-        if self.results.multi_hand_landmarks:
-            if len(self.results.multi_hand_landmarks) > hand_number:
-                hand = self.results.multi_hand_landmarks[hand_number]
-                for id, landmark in enumerate(hand.landmark):
-                    height, width, _ = frame.shape
-                    cx, cy = int(landmark.x * width), int(landmark.y * height)
-                    landmark_list.append((id, cx, cy))
-
+    def get_hand_position(self, frame, hand_number: int = 0):
+        landmark_list: list[tuple[int, int, int]] = []
+        if not self.results or not self.results.multi_hand_landmarks:
+            return landmark_list
+        if len(self.results.multi_hand_landmarks) <= hand_number:
+            return landmark_list
+        hand = self.results.multi_hand_landmarks[hand_number]
+        height, width, _ = frame.shape
+        for idx, landmark in enumerate(hand.landmark):
+            landmark_list.append((idx, int(landmark.x * width), int(landmark.y * height)))
         return landmark_list
-    
-    def get_finger_position(self, frame, finger_id, hand_number=0):
-        positions = self.get_hand_position(frame, hand_number)
-        if not positions:
+
+    def get_hand_frame(self, frame, hand_number: int = 0) -> HandFrame | None:
+        landmarks = self.get_hand_position(frame, hand_number)
+        if not landmarks:
             return None
-        
-        finger_pos = None
-        for id, x, y in positions:
-            if id == finger_id:
-                finger_pos = (x, y)
-                break
+        handedness = "unknown"
+        confidence = 0.85
+        if self.results and self.results.multi_handedness and len(self.results.multi_handedness) > hand_number:
+            cls = self.results.multi_handedness[hand_number].classification[0]
+            handedness = cls.label
+            confidence = float(cls.score)
+        return HandFrame(
+            landmarks={idx: (x, y) for idx, x, y in landmarks},
+            handedness=handedness,
+            confidence=confidence,
+        )
 
-        if finger_pos is None:
-            return None
-        
-        # apply smoothing 
-        if finger_id in self.prev_positions:
-            # simple exponential smoothing
-            alpha = 0.5
-            smooth_x = int(alpha * finger_pos[0] + (1 - alpha) * self.prev_positions[finger_id][0])
-            smooth_y = int(alpha * finger_pos[1] + (1 - alpha) * self.prev_positions[finger_id][1])
-            finger_pos = (smooth_x, smooth_y)
+    def get_finger_position(self, frame, finger_id: int, hand_number: int = 0):
+        hand = self.get_hand_frame(frame, hand_number)
+        return hand.point(finger_id) if hand else None
 
-        self.prev_positions[finger_id] = finger_pos
-        return finger_pos
-    
-    def get_finger_up_status(self, frame, hand_number=0):
-        positions = self.get_hand_position(frame, hand_number)
-        if not positions:
-            return [False] * 5 # Return all fingers down if no hand detected
-        
-        landmarks = dict([(id, (x, y)) for id, x, y in positions])
-
-        # Finger MCP (base) joints
-        finger_bases = [5, 9, 13, 17]  # Index, Middle, Ring, Pinky
-        # Finger PIP joints
-        finger_pips = [6, 10, 14, 18]  # Index, Middle, Ring, Pinky
-        # Finger tip positions
-        finger_tips = [8, 12, 16, 20]  # Index, Middle, Ring, Pinky
-        
-        fingers_up = []
-        
-        # Thumb (special case)
-        if landmarks[4][0] > landmarks[3][0]:  # For right hand
-            fingers_up.append(True)
-        else:
-            fingers_up.append(False)
-            
-        # Other fingers
-        for tip, pip in zip(finger_tips, finger_pips):
-            if landmarks[tip][1] < landmarks[pip][1]:  # Check if tip is above PIP
-                fingers_up.append(True)
-            else:
-                fingers_up.append(False)
-                
-        return fingers_up
+    def get_finger_up_status(self, frame, hand_number: int = 0):
+        hand = self.get_hand_frame(frame, hand_number)
+        return hand.fingers_extended() if hand else [False] * 5

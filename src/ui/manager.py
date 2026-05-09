@@ -407,18 +407,24 @@ class UIManager:
         fx, fy = int(finger_tip[0]), int(finger_tip[1])
         bgr = Colours[self.selected_colour].value
 
+        # Futuristic fingertip glow: layered translucent aura + crisp reticle.
+        glow = frame.copy()
+        for radius, alpha in ((34, 0.10), (22, 0.14), (12, 0.22)):
+            cv2.circle(glow, (fx, fy), radius, bgr, -1)
+            cv2.addWeighted(glow, alpha, frame, 1 - alpha, 0, frame)
+
         if is_selecting:
-            # Pointing cursor: filled dot + outer ring in current colour
-            cv2.circle(frame, (fx, fy), 10, bgr, 2)
-            cv2.circle(frame, (fx, fy),  3, bgr, -1)
+            cv2.circle(frame, (fx, fy), 14, (255, 255, 255), 1)
+            cv2.circle(frame, (fx, fy), 9, bgr, 2)
+            cv2.circle(frame, (fx, fy), 3, (255, 255, 255), -1)
         else:
-            # Drawing/idle cursor: crosshair in current colour
-            r = max(4, self.get_brush_size() // 2)
+            r = max(8, self.get_brush_size() // 2)
             cv2.circle(frame, (fx, fy), r, bgr, 1)
-            cv2.line(frame, (fx - r - 4, fy), (fx - r + 2, fy), bgr, 1)
-            cv2.line(frame, (fx + r - 2, fy), (fx + r + 4, fy), bgr, 1)
-            cv2.line(frame, (fx, fy - r - 4), (fx, fy - r + 2), bgr, 1)
-            cv2.line(frame, (fx, fy + r - 2), (fx, fy + r + 4), bgr, 1)
+            cv2.circle(frame, (fx, fy), r + 6, (255, 255, 255), 1)
+            cv2.line(frame, (fx - r - 8, fy), (fx - r + 2, fy), bgr, 1)
+            cv2.line(frame, (fx + r - 2, fy), (fx + r + 8, fy), bgr, 1)
+            cv2.line(frame, (fx, fy - r - 8), (fx, fy - r + 2), bgr, 1)
+            cv2.line(frame, (fx, fy + r - 2), (fx, fy + r + 8), bgr, 1)
 
     def _draw_dwell_ring(self, frame, finger_tip):
         elapsed  = time.time() - self._hover_start

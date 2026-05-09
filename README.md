@@ -1,165 +1,187 @@
-# AirCanvas
-AirCanvas is a computer vision project that lets you draw using hand gestures. Built with OpenCV and MediaPipe, it tracks your hand movements to simulate basic painting—like MS Paint, but without a mouse.
+# AirCanvas Spatial OS
 
-## About
+AirCanvas has evolved from a webcam drawing demo into a polished **touchless spatial interaction system** powered by Python, OpenCV, and MediaPipe. It combines filtered fingertip tracking, a temporal gesture state machine, futuristic OpenCV overlays, calibration controls, and an optional OS-pointer bridge for natural cursor control.
 
-AirCanvas transforms your webcam into an interactive digital canvas, allowing you to create art using just your hand gestures in the air. The application uses:
+> Design target: Apple Vision Pro-style calm interactions, Ultraleap-like stability, and a portfolio-ready architecture that can grow into learned temporal gestures.
 
-- **MediaPipe** for real-time hand tracking and gesture recognition
-- **OpenCV** for image processing and drawing operations
-- **Computer Vision** techniques to interpret hand movements as drawing commands
+## Highlights
 
-The project demonstrates how computer vision can be used to create natural human-computer interfaces, enabling creative expression without physical input devices.
+- **Smooth cursor tracking** with One Euro filtering, velocity estimation, and short-horizon motion prediction.
+- **Gesture state machine** that gates all actions through stable states: `IDLE`, `HOVER`, `POINT`, `CLICK_READY`, `CLICK`, `DRAG`, `SCROLL`, `DRAW`, and `PAUSED`.
+- **Advanced click logic** using normalized pinch distance, pinch velocity, hold duration, and debounce timing.
+- **Modern spatial UX** with fingertip glow, animated dwell rings, confidence bars, FPS telemetry, toast feedback, and raw landmark visuals removed.
+- **Air draw + erase canvas** with undo, clear, brush sizing, color palette, and voice commands.
+- **Calibration dashboard** for hand scale, sensitivity, click threshold, camera alignment, lighting status, smoothing controls, and future custom gesture capture.
+- **Optional OS controls** for cursor movement, left click, right click, drag, and scroll through `pyautogui`.
+- **AI-ready structure** with isolated tracking, smoothing, gesture, controls, camera, UI, and config modules.
 
-## Demo
+## Screenshots
 
-- **Video**: see `demo.mp4`
+Add portfolio screenshots or GIFs here after running the app locally:
+
+| Spatial dashboard | Air drawing | Calibration |
+| --- | --- | --- |
+| `images/dashboard.png` | `images/air-draw.png` | `images/calibration.png` |
+
+The existing gesture reference images remain available:
+
+- `images/pinch.png`
+- `images/select.png`
+- `images/erase.png`
+
+## Architecture
+
+```text
+src/
+├── camera/              # Threaded latest-frame camera capture
+├── controls/            # Optional OS pointer/click/drag/scroll bridge
+├── config/              # Runtime settings and calibration profiles
+├── gestures/            # Temporal gesture state machine and events
+├── smoothing/           # EMA + One Euro cursor filters and prediction
+├── tracking/            # HandFrame geometry and landmark helpers
+├── ui/                  # Premium OpenCV HUD, panels, dashboard overlay
+├── drawing.py           # Canvas, tools, undo stack
+├── hand_tracker.py      # MediaPipe wrapper without raw landmark rendering
+└── main.py              # Runtime orchestration pipeline
+```
+
+```mermaid
+flowchart LR
+  Camera[ThreadedCamera] --> Tracker[MediaPipe HandTracker]
+  Tracker --> HandFrame[HandFrame geometry]
+  HandFrame --> Filter[SpatialCursorFilter]
+  HandFrame --> State[GestureStateMachine]
+  Filter --> State
+  State --> UI[Holographic UI + Dashboard]
+  State --> Canvas[DrawingCanvas]
+  State --> Controls[Optional OS PointerController]
+  Config[Calibration Settings] --> Filter
+  Config --> State
+  Config --> UI
+```
 
 ## Installation
 
 ### Prerequisites
-- Python 3.8 or higher
-- Webcam or camera
+
+- Python 3.10+
+- Webcam or external camera
+- Good front lighting for best MediaPipe confidence
+- Optional: OS packages for microphone support if using voice commands
 
 ### Setup
-1. Clone the repository:
-   ```
-   git clone https://github.com/d4min/aircanvas.git
-   cd aircanvas
-   ```
 
-2. Create a virtual environment (recommended):
-   ```
-   # Using conda
-   conda create -n aircanvas python=3.8
-   conda activate aircanvas
-   
-   # Or using venv
-   python -m venv aircanvas
-   source aircanvas/bin/activate  # On Windows: aircanvas\Scripts\activate
-   ```
+```bash
+git clone https://github.com/d4min/aircanvas.git
+cd aircanvas
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
 
-3. Install the required packages:
-   ```
-   pip install -r requirements.txt
-   ```
+### Run
 
-4. Run the application:
-   ```
-   python src/main.py
-   ```
+```bash
+python src/main.py
+```
+
+## Interaction Guide
+
+| Gesture | State | Action |
+| --- | --- | --- |
+| No hand | `IDLE` | App waits without triggering actions. |
+| Open palm | `HOVER` | Hover/erase preview and safe navigation. |
+| Index finger pointing | `POINT` | Smooth cursor aiming and dwell UI selection. |
+| Thumb-index pinch begins | `CLICK_READY` | Arms click without immediately firing. |
+| Quick pinch release | `CLICK` | Debounced click event. |
+| Sustained pinch | `DRAW` / `DRAG` | Air draw in canvas or drag when OS control is enabled. |
+| Two fingers extended | `SCROLL` | Scroll delta from vertical motion. |
+| Fist | `PAUSED` | Pause mode to avoid unintended input. |
+
+## Keyboard Controls
+
+- `Q` — quit
+- `D` — toggle dashboard overlay
+- `C` — toggle calibration panel
+- `O` — toggle optional OS pointer control
+
+## Calibration
+
+Open calibration with `C` and tune the profile in `aircanvas.settings.json` as needed:
+
+```json
+{
+  "profile": {
+    "hand_scale": 1.0,
+    "sensitivity": 1.0,
+    "click_threshold": 0.30,
+    "smoothing_min_cutoff": 1.2,
+    "smoothing_beta": 0.08,
+    "camera_alignment": "centered",
+    "lighting_ok": true
+  },
+  "theme": "holographic",
+  "enable_os_control": false,
+  "enable_voice": true,
+  "enable_right_click": true,
+  "enable_scroll": true,
+  "enable_air_draw": true
+}
+```
+
+Recommended calibration flow:
+
+1. Center the camera at eye or chest height.
+2. Open your hand at normal distance and check confidence is stable.
+3. Pinch naturally; adjust `click_threshold` if clicks feel too sensitive or too hard.
+4. Increase `smoothing_beta` for snappier motion or lower it for calmer motion.
+5. Keep OS control disabled until gesture confidence feels reliable.
+
+## Voice Commands
+
+Voice recognition runs on a background thread when enabled:
+
+- “Clear” clears the canvas.
+- “Undo” restores the previous stroke.
+- “Exit” or “Quit” closes the app.
+- Color names such as “Red”, “Blue”, “Green”, “Yellow”, “White” update the brush.
 
 ### `pyaudio` troubleshooting
 
-Voice commands require `pyaudio`, which may need OS-level dependencies.
+- **macOS**
 
-- **macOS**:
-
-  ```
+  ```bash
   brew install portaudio
   pip install pyaudio
   ```
 
-- **Ubuntu / Debian**:
+- **Ubuntu / Debian**
 
-  ```
+  ```bash
   sudo apt-get update
   sudo apt-get install -y portaudio19-dev python3-dev
   pip install pyaudio
   ```
 
-## Usage
+## Roadmap
 
-AirCanvas recognises different hand gestures to control drawing functions:
+- [ ] Persist dashboard edits directly from the UI.
+- [ ] Add per-user calibration profiles.
+- [ ] Add screenshot/video capture mode for demos.
+- [ ] Add learned temporal gesture prediction.
+- [ ] Add custom gesture recording and training.
+- [ ] Add React/PyQt companion dashboard for richer controls.
+- [ ] Add multi-hand interaction and two-hand transforms.
+- [ ] Add test fixtures for synthetic landmark sequences.
 
-### Drawing Gesture
+## Contributing
 
-Make a pinch gesture with your index finger and thumb to draw. Move your hand while maintaining the pinch to create lines and shapes.
+1. Fork the repository.
+2. Create a feature branch.
+3. Keep modules typed, focused, and independently testable.
+4. Run `python -m compileall src` before opening a PR.
+5. Include screenshots/GIFs for visible UX changes.
 
-![Demonstration of Pinch Gesture](images/pinch.png)
+## Contributor Acknowledgment
 
-### Select Gesture
-
-Point with your index finger to select colors from the palette on the right side of the screen.
-
-![Demonstration of Select Gesture](images/select.png)
-
-
-### Erase Gesture
-
-Show an open palm to erase. A circle will appear around your index finger showing the eraser size.
-
-![Demonstration of Erase Gesture](images/erase.png)
-
-
-### Controls and Features
-- **Colour Palette**: Located on the right side of the screen
-- **Current Colour**: Displayed in the top-left corner
-- **Exit**: Press 'q' to quit the application
-
-### Audio Recognition 
-
-AirCanvas includes an audio recognition feature that allows you to control the application using voice commands. This feature leverages the `speech_recognition` library to interpret spoken words and execute corresponding actions within the application.
-
-### Supported Commands
-- **"Clear"**: Clears the canvas.
-- **"Exit"**: Closes the application.
-- **"Blue", "Red", "Green", "Yellow", "White"**: Changes the drawing color to the specified color.
-
-The audio recognition runs in a separate thread, allowing it to listen for commands continuously while you draw.
-
-#### Contributor Acknowledgment
 Special thanks to [@AlexCaranha](https://github.com/AlexCaranha) for implementing the speech recognition functionality.
-
-## Documentation site (GitHub Pages)
-
-This repo includes a MkDocs site under `docs/` and a workflow that deploys it to **GitHub Pages** on pushes to `main`.
-
-### Enable GitHub Pages
-
-1. In GitHub, go to **Settings → Pages**
-2. Under **Build and deployment**, set **Source** to **GitHub Actions**
-3. Push to `main` (or run the workflow manually via **Actions**)
-
-### Local docs preview
-
-```
-pip install -r requirements-docs.txt
-python -m mkdocs serve
-```
-
-## Implementation Progress
-
-### Phase 1: Setup ✅
-- [x] Project structure setup
-- [x] Dependencies installation
-- [x] Camera integration
-- [x] Basic configuration
-
-### Phase 2: Hand Tracking ✅
-- [x] MediaPipe integration
-- [x] Landmark detection
-- [x] Coordinate system
-- [x] Real-time tracking
-
-### Phase 3: Gesture System ✅
-- [x] Basic gesture detection
-- [x] Gesture states
-- [x] Action mapping
-- [x] Gesture refinement
-
-### Phase 4: Canvas System ✅
-- [x] Drawing implementation
-- [x] Color system
-
-### Phase 5: Features 🔄
-- [x] Audio commands
-- [ ] Tool panel
-- [ ] Save/Load system
-- [ ] Shapes e.g. Rectangle, Circle
-- [ ] Pen thickness
-
-### Legend
-✅ Complete
-🔄 In Progress
-⏳ Planned

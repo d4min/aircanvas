@@ -1,64 +1,55 @@
+"""AirCanvas Spatial Interaction runtime."""
+
+from __future__ import annotations
+
+import threading
+import time
+
 import cv2
 import numpy as np
-from config import *
-from hand_tracker import HandTracker
-from gesture import GestureRecogniser, GestureType
-from drawing import DrawingCanvas, Tools
-from ui import UIManager
-import time
-from colours import Colours
-import threading
 import speech_recognition as sr
 
+from camera.capture import CameraSettings, ThreadedCamera
+from colours import Colours
+from config import (
+    CAMERA_FPS,
+    CAMERA_HEIGHT,
+    CAMERA_INDEX,
+    CAMERA_WIDTH,
+    CURSOR_BETA,
+    CURSOR_MIN_CUTOFF,
+    CURSOR_PREDICTION_MS,
+    ENABLE_OS_CONTROL,
+    ENABLE_VOICE,
+    FLIP_CAMERA,
+)
+from config.settings import AppSettings
+from controls.input_controller import ControlSettings, PointerController
+from drawing import DrawingCanvas, Tools
+from gestures.state_machine import GestureEvent, GestureState, GestureStateMachine
+from hand_tracker import HandTracker
+from smoothing.filters import SpatialCursorFilter
+from ui import UIManager
+from ui.dashboard import DashboardOverlay, FPSMeter
 
-last_recognized_word = None
-working_recognizer   = False
+last_recognized_word: str | None = None
+working_recognizer = False
 
 
-# ── gesture → human-readable hint ────────────────────────────────────────────
-GESTURE_HINTS = {
-    GestureType.DRAW:   "✏  Drawing",
-    GestureType.ERASE:  "⌫  Erasing",
-    GestureType.SELECT: "☝  Selecting  —  hover a colour or tool to choose",
-    GestureType.NONE:   "",
-    GestureType.CLEAR:  "✕  Clear",
+STATE_HINTS = {
+    GestureState.IDLE: "Awaiting hand",
+    GestureState.HOVER: "Open palm hover",
+    GestureState.POINT: "Point to aim / dwell-select",
+    GestureState.CLICK_READY: "Pinch detected",
+    GestureState.CLICK: "Click",
+    GestureState.DRAG: "Drag",
+    GestureState.SCROLL: "Two-finger scroll",
+    GestureState.DRAW: "Air draw",
+    GestureState.PAUSED: "Paused - fist gesture",
 }
 
 
-class PointSmoother:
-    """Exponential moving-average smoother for (x, y) points."""
-    def __init__(self, alpha: float = 0.40):
-        self.alpha = max(0.01, min(0.99, alpha))
-        self._p = None
-
-    def reset(self):
-        self._p = None
-
-    def update(self, p):
-        if p is None:
-            self.reset()
-            return None
-        if self._p is None:
-            self._p = (float(p[0]), float(p[1]))
-            return (int(p[0]), int(p[1]))
-        x = self.alpha * p[0] + (1 - self.alpha) * self._p[0]
-        y = self.alpha * p[1] + (1 - self.alpha) * self._p[1]
-        self._p = (x, y)
-        return (int(x), int(y))
-
-
-def initialise_camera():
-    cap = cv2.VideoCapture(0)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH,  CAMERA_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
-    cap.set(cv2.CAP_PROP_FPS,          CAMERA_FPS)
-    actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    print(f"Camera running at: {actual_w}x{actual_h}")
-    return cap, actual_w, actual_h
-
-
-def audio_recognition():
+def audio_recognition() -> None:
     global last_recognized_word, working_recognizer
     recognizer = sr.Recognizer()
     microphone = sr.Microphone()
@@ -68,180 +59,188 @@ def audio_recognition():
             try:
                 audio = recognizer.listen(source, timeout=5, phrase_time_limit=5)
                 working_recognizer = True
-                time.sleep(0.3)
                 text = recognizer.recognize_google(audio, language="en-US")
-                print(f"Voice: {text}")
                 last_recognized_word = text.lower()
             except sr.UnknownValueError:
                 pass
-            except sr.RequestError as e:
-                print(f"Speech API error: {e}")
+            except sr.RequestError as error:
+                print(f"Speech API error: {error}")
             except sr.WaitTimeoutError:
                 pass
             finally:
                 working_recognizer = False
 
 
-def flash_white(frame, alpha: float = 0.45):
-    """Briefly overlay a white flash on the frame (in-place)."""
+def flash_white(frame, alpha: float = 0.45) -> None:
     white = np.full_like(frame, 255)
     cv2.addWeighted(white, alpha, frame, 1 - alpha, 0, frame)
 
 
-def main():
-    global last_recognized_word, working_recognizer
-    last_audio_command = None
+def composite_canvas(frame, canvas: DrawingCanvas):
+    drawing = canvas.get_display()
+    mask = cv2.threshold(cv2.cvtColor(drawing, cv2.COLOR_BGR2GRAY), 1, 255, cv2.THRESH_BINARY)[1].astype(np.uint8)
+    if mask.shape != frame.shape[:2]:
+        mask = cv2.resize(mask, (frame.shape[1], frame.shape[0]))
+    return cv2.add(
+        cv2.bitwise_and(frame, frame, mask=cv2.bitwise_not(mask)),
+        cv2.bitwise_and(drawing, drawing, mask=mask),
+    )
 
-    cap, cam_w, cam_h = initialise_camera()
-    tracker            = HandTracker()
-    gesture_rec        = GestureRecogniser()
-    canvas             = DrawingCanvas(cam_w, cam_h)
-    ui                 = UIManager(cam_w, cam_h)
-    smoother           = PointSmoother(alpha=0.40)
+
+def apply_canvas_interaction(canvas: DrawingCanvas, ui: UIManager, event: GestureEvent | None) -> None:
+    if event is None or event.cursor is None or event.state == GestureState.PAUSED:
+        canvas.stop_drawing()
+        return
+
+    point = event.cursor
+    if event.state == GestureState.DRAW:
+        canvas.set_tool(Tools.PEN)
+        canvas.thickness = ui.get_brush_size()
+        if not canvas.drawing:
+            canvas.start_drawing(point)
+        else:
+            canvas.draw(point)
+    elif event.state == GestureState.HOVER and event.confidence > 0.72:
+        canvas.set_tool(Tools.ERASER)
+        canvas.eraser_thickness = ui.get_eraser_size()
+        if not canvas.drawing:
+            canvas.start_drawing(point)
+        else:
+            canvas.draw(point)
+    else:
+        canvas.stop_drawing()
+
+
+def handle_ui_actions(ui_result: dict, canvas: DrawingCanvas, ui: UIManager) -> float | None:
+    flash_until = None
+    if "colour" in ui_result:
+        canvas.set_colour(ui_result["colour"])
+    if "tool" in ui_result:
+        key = ui_result["tool"]
+        if key == "pen":
+            canvas.set_tool(Tools.PEN)
+        elif key == "eraser":
+            canvas.set_tool(Tools.ERASER)
+        elif key == "clear":
+            canvas.clear()
+            flash_until = time.time() + 0.12
+        elif key == "undo" and not canvas.undo():
+            ui.toast("Nothing to undo", (100, 100, 100))
+    if "brush_size" in ui_result:
+        canvas.thickness = ui.get_brush_size()
+        canvas.eraser_thickness = ui.get_eraser_size()
+    return flash_until
+
+
+def handle_voice(canvas: DrawingCanvas, ui: UIManager) -> tuple[bool, str | None, float | None]:
+    global last_recognized_word
+    if not last_recognized_word:
+        return False, None, None
+    word = last_recognized_word
+    last_recognized_word = None
+    if "clear" in word:
+        canvas.clear()
+        ui.toast("Canvas cleared", (200, 200, 200))
+        return False, word, time.time() + 0.12
+    if "undo" in word:
+        canvas.undo()
+        ui.toast("Undo", (200, 200, 200))
+        return False, word, None
+    if "exit" in word or "quit" in word:
+        return True, word, None
+    for colour in Colours:
+        if colour.name.lower() in word:
+            canvas.set_colour(colour.name)
+            ui.set_colour(colour.name)
+            ui.toast(f"● {colour.name.capitalize()}", colour.value)
+            return False, word, None
+    return False, word, None
+
+
+def main() -> None:
+    app_settings = AppSettings.load()
+    camera = ThreadedCamera(CameraSettings(CAMERA_INDEX, CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS, FLIP_CAMERA)).start()
+    print(f"Camera running at: {camera.width}x{camera.height}@{CAMERA_FPS}")
+
+    tracker = HandTracker()
+    cursor_filter = SpatialCursorFilter(CURSOR_MIN_CUTOFF, CURSOR_BETA, CURSOR_PREDICTION_MS)
+    gestures = GestureStateMachine()
+    gestures.click_enter_ratio = app_settings.profile.click_threshold
+    gestures.click_exit_ratio = app_settings.profile.click_threshold + 0.12
+
+    canvas = DrawingCanvas(camera.width, camera.height)
+    ui = UIManager(camera.width, camera.height)
+    dashboard = DashboardOverlay(camera.width, camera.height)
+    fps_meter = FPSMeter()
+    pointer = PointerController(ControlSettings(enabled=ENABLE_OS_CONTROL or app_settings.enable_os_control, camera_width=camera.width, camera_height=camera.height))
 
     canvas.set_colour(ui.selected_colour)
-    canvas.thickness        = ui.get_brush_size()
+    canvas.thickness = ui.get_brush_size()
     canvas.eraser_thickness = ui.get_eraser_size()
 
-    # flash state
-    _flash_until = 0.0
+    if ENABLE_VOICE and app_settings.enable_voice:
+        threading.Thread(target=audio_recognition, name="aircanvas-voice", daemon=True).start()
 
-    audio_thread = threading.Thread(target=audio_recognition, daemon=True)
-    audio_thread.start()
+    flash_until = 0.0
+    last_audio_command = None
 
-    while True:
-        success, frame = cap.read()
-        if not success:
-            print("Failed to read frame")
-            break
+    try:
+        while True:
+            ok, frame = camera.read()
+            if not ok or frame is None:
+                time.sleep(0.005)
+                continue
 
-        if FLIP_CAMERA:
-            frame = cv2.flip(frame, 1)
+            tracker.find_hands(frame, draw=False)
+            hand = tracker.get_hand_frame(frame)
+            raw_tip = hand.index_tip if hand else None
+            motion = cursor_filter.update(raw_tip)
+            event = gestures.update(hand, motion)
 
-        # ── hand tracking ─────────────────────────────────────────────────────
-        frame         = tracker.find_hands(frame, draw=True)
-        landmarks     = tracker.get_hand_position(frame)
-        gesture       = gesture_rec.recognise_gesture(landmarks)
-        raw_tip       = tracker.get_finger_position(frame, 8) if landmarks else None
-        finger_tip    = smoother.update(raw_tip)
-        is_selecting  = (gesture == GestureType.SELECT)
+            is_selecting = event.state in (GestureState.POINT, GestureState.CLICK_READY, GestureState.CLICK)
+            ui_result = ui.update(event.cursor, is_selecting)
+            new_flash = handle_ui_actions(ui_result, canvas, ui)
+            if new_flash:
+                flash_until = new_flash
 
-        # ── UI update ─────────────────────────────────────────────────────────
-        ui_result = ui.update(finger_tip, is_selecting)
+            apply_canvas_interaction(canvas, ui, event)
+            pointer.update(event)
 
-        if "colour" in ui_result:
-            canvas.set_colour(ui_result["colour"])
-
-        if "tool" in ui_result:
-            key = ui_result["tool"]
-            if key == "pen":
-                canvas.set_tool(Tools.PEN)
-            elif key == "eraser":
-                canvas.set_tool(Tools.ERASER)
-            elif key == "clear":
-                canvas.clear()
-                _flash_until = time.time() + 0.12
-            elif key == "undo":
-                did_undo = canvas.undo()
-                if not did_undo:
-                    ui.toast("Nothing to undo", (100, 100, 100))
-
-        if "brush_size" in ui_result:
-            canvas.thickness        = ui.get_brush_size()
-            canvas.eraser_thickness = ui.get_eraser_size()
-
-        # ── drawing ───────────────────────────────────────────────────────────
-        if finger_tip:
-            if is_selecting:
-                canvas.stop_drawing()
-
-            elif gesture == GestureType.DRAW:
-                canvas.set_tool(Tools.PEN)
-                canvas.thickness = ui.get_brush_size()
-                if not canvas.drawing:
-                    canvas.start_drawing(finger_tip)
-                else:
-                    canvas.draw(finger_tip)
-
-            elif gesture == GestureType.ERASE:
-                canvas.set_tool(Tools.ERASER)
-                canvas.eraser_thickness = ui.get_eraser_size()
-                er = canvas.eraser_thickness // 2
-                # eraser preview ring
-                cv2.circle(frame, finger_tip, er, (80, 80, 255), 2)
-                cv2.circle(frame, finger_tip, 3,  (80, 80, 255), -1)
-                if not canvas.drawing:
-                    canvas.start_drawing(finger_tip)
-                else:
-                    canvas.draw(finger_tip)
-
-            else:
-                canvas.stop_drawing()
-        else:
-            canvas.stop_drawing()
-            smoother.reset()
-
-        # ── voice commands ────────────────────────────────────────────────────
-        if last_recognized_word:
-            word = last_recognized_word
-            if "clear" in word:
-                canvas.clear()
-                _flash_until = time.time() + 0.12
-                ui.toast("Canvas cleared", (200, 200, 200))
-                last_audio_command = word
-            elif "undo" in word:
-                canvas.undo()
-                ui.toast("Undo", (200, 200, 200))
-                last_audio_command = word
-            elif "exit" in word:
+            should_exit, audio_command, voice_flash = handle_voice(canvas, ui)
+            if audio_command:
+                last_audio_command = audio_command
+            if voice_flash:
+                flash_until = voice_flash
+            if should_exit:
                 break
-            else:
-                for colour in Colours:
-                    if colour.name.lower() in word:
-                        canvas.set_colour(colour.name)
-                        ui.set_colour(colour.name)
-                        ui.toast(f"● {colour.name.capitalize()}", colour.value)
-                        last_audio_command = word
-                        break
-            last_recognized_word = None
 
-        # ── composite drawing + camera ────────────────────────────────────────
-        drawing = canvas.get_display()
-        mask    = cv2.threshold(
-                    cv2.cvtColor(drawing, cv2.COLOR_BGR2GRAY),
-                    1, 255, cv2.THRESH_BINARY)[1].astype(np.uint8)
-        if mask.shape != frame.shape[:2]:
-            mask = cv2.resize(mask, (frame.shape[1], frame.shape[0]))
+            frame = composite_canvas(frame, canvas)
+            if event.state == GestureState.HOVER and event.cursor:
+                cv2.circle(frame, event.cursor, canvas.eraser_thickness // 2, (80, 80, 255), 1)
+            if time.time() < flash_until:
+                flash_white(frame, alpha=0.55)
+            if working_recognizer:
+                cv2.circle(frame, (camera.width // 2, 70), 10, (0, 0, 220), -1)
 
-        frame = cv2.add(
-            cv2.bitwise_and(frame,   frame,   mask=cv2.bitwise_not(mask)),
-            cv2.bitwise_and(drawing, drawing, mask=mask)
-        )
+            fps = fps_meter.tick()
+            ui.draw(frame, last_audio_command, finger_tip=event.cursor, is_selecting=is_selecting, gesture_label=f"{event.label} · {STATE_HINTS[event.state]}")
+            dashboard.draw(frame, event, fps, app_settings)
 
-        # ── flash effect ──────────────────────────────────────────────────────
-        if time.time() < _flash_until:
-            flash_white(frame, alpha=0.55)
-
-        # ── voice listening indicator ─────────────────────────────────────────
-        if working_recognizer:
-            cv2.circle(frame, (cam_w // 2, 70), 10, (0, 0, 220), -1)
-            ui.draw_text(frame, "Listening...",
-                         x=cam_w // 2 - 50, y=95,
-                         font_scale=0.5, color=(200, 200, 200), thickness=1)
-
-        # ── UI overlay ────────────────────────────────────────────────────────
-        hint = GESTURE_HINTS.get(gesture, "") if landmarks else ""
-        ui.draw(frame, last_audio_command,
-                finger_tip=finger_tip,
-                is_selecting=is_selecting,
-                gesture_label=hint)
-
-        cv2.imshow("AirCanvas", frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
-
-    cap.release()
-    cv2.destroyAllWindows()
+            cv2.imshow("AirCanvas Spatial OS", frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("q"):
+                break
+            if key == ord("d"):
+                dashboard.toggle()
+            if key == ord("c"):
+                dashboard.toggle_calibration()
+            if key == ord("o"):
+                pointer.settings.enabled = not pointer.settings.enabled
+                ui.toast(f"OS control {'enabled' if pointer.settings.enabled else 'disabled'}")
+    finally:
+        pointer.release()
+        camera.release()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

@@ -3,3 +3,4 @@ mediapipe>=0.10.0
 numpy>=1.24.0
 pyaudio>=0.2.14
 speechrecognition>=3.14.2
+pyautogui>=0.9.54

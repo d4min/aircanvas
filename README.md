@@ -124,8 +124,8 @@ This repo includes a MkDocs site under `docs/` and a workflow that deploys it to
 ### Local docs preview
 
 ```
-pip install mkdocs mkdocs-material
-mkdocs serve
+pip install -r requirements-docs.txt
+python -m mkdocs serve
 ```
 
 ## Implementation Progress

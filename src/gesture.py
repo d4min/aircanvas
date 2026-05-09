@@ -1,6 +1,7 @@
 from enum import Enum
 import math
 import time
+from collections import deque
 
 class GestureType(Enum):
     NONE = "none"
@@ -11,9 +12,22 @@ class GestureType(Enum):
 
 class GestureRecogniser:
     def __init__(self):
-        self.pinch_threshold = 75
+        # Pinch thresholds are computed relative to hand size to be robust across
+        # camera distance. We still keep absolute fallbacks for safety.
+        self._pinch_enter_ratio = 0.33
+        self._pinch_exit_ratio  = 0.42
+
+        self._abs_pinch_enter_px = 65
+        self._abs_pinch_exit_px  = 85
+
+        # Temporal smoothing: keep a short history and take the mode.
+        self._history = deque(maxlen=7)
+        self._stable_min_count = 4
+
+        self._pinch_active = False
         self.current_gesture = GestureType.NONE
-        # clear gesture timing
+
+        # clear gesture timing (disabled by default in main loop)
         self.clear_gesture_start = 0
         self.clear_hold_time = 3.0
         self.is_clear_gesture = False
@@ -23,28 +37,58 @@ class GestureRecogniser:
             # reset clear gesture state when no hand detected
             self.is_clear_gesture = False
             self.clear_gesture_start = 0
+            self._history.clear()
+            self._pinch_active = False
             return GestureType.NONE
         
         landmarks = dict([(id, (x, y)) for id, x, y in landmark_list])
 
         fingers_extended = self._check_fingers_extended(landmarks)
 
-        # calculate pinch distance
-        pinch_distance = self._calculate_distance(
-            landmarks[4],
-            landmarks[8]
-        )
+        raw = self._recognise_raw(landmarks, fingers_extended)
+        self._history.append(raw)
 
-        # debug info
-        print(f"Pinch distance: {pinch_distance}")
-        print(f"Fingers extended: {fingers_extended}")
-        
-        # check for draw gesture
-        if pinch_distance < self.pinch_threshold:
+        # If we don't have enough samples yet, return raw.
+        if len(self._history) < self._stable_min_count:
+            self.current_gesture = raw
+            return raw
+
+        # Mode of recent gestures (stable if appears enough times).
+        counts = {}
+        for g in self._history:
+            counts[g] = counts.get(g, 0) + 1
+
+        best_gesture = max(counts, key=counts.get)
+        if counts[best_gesture] >= self._stable_min_count:
+            self.current_gesture = best_gesture
+            return best_gesture
+
+        # If no stable winner, keep last stable gesture to reduce flicker.
+        return self.current_gesture
+
+    def _recognise_raw(self, landmarks, fingers_extended):
+        # 1) DRAW: pinch with hysteresis, normalized by hand size
+        pinch_distance = self._calculate_distance(landmarks[4], landmarks[8])
+        hand_scale = self._hand_scale_px(landmarks)
+
+        # ratio-based thresholds (fallback to absolute when scale is tiny/invalid)
+        enter_px = self._abs_pinch_enter_px
+        exit_px  = self._abs_pinch_exit_px
+        if hand_scale and hand_scale > 1:
+            enter_px = min(enter_px, self._pinch_enter_ratio * hand_scale)
+            exit_px  = max(exit_px,  self._pinch_exit_ratio  * hand_scale)
+
+        if self._pinch_active:
+            if pinch_distance > exit_px:
+                self._pinch_active = False
+        else:
+            if pinch_distance < enter_px:
+                self._pinch_active = True
+
+        if self._pinch_active:
             return GestureType.DRAW
         
         # check for erase gesture
-        fingers_extended = self._check_fingers_extended(landmarks)
         if all(fingers_extended):
             return GestureType.ERASE
         
@@ -84,7 +128,7 @@ class GestureRecogniser:
         angle = abs(math.degrees(math.atan2(dx, -dy)))  # Negative dy because y increases downward
 
         # Check if index is relatively straight and vertical
-        is_vertical = angle < 30  # Allow 30 degrees deviation from vertical
+        is_vertical = angle < 40  # slightly more forgiving for real use
 
         # Check if index is above other fingers
         index_tip_y = landmarks[8][1]
@@ -99,6 +143,16 @@ class GestureRecogniser:
 
     def _calculate_distance(self, point1, point2):
         return math.sqrt((point1[0] - point2[0]) ** 2 + (point1[1] - point2[1]) ** 2)
+
+    def _hand_scale_px(self, landmarks) -> float:
+        """
+        Estimate hand size in pixels for normalization.
+        We use wrist (0) to middle MCP (9) distance which is stable.
+        """
+        try:
+            return self._calculate_distance(landmarks[0], landmarks[9])
+        except Exception:
+            return 0.0
     
     def _check_fingers_extended(self, landmarks):
         # get palm center 

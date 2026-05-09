@@ -22,8 +22,8 @@ class GestureRecogniser:
         self._abs_pinch_exit_px  = 85
 
         # Temporal smoothing: keep a short history and take the mode.
-        self._history = deque(maxlen=7)
-        self._stable_min_count = 4
+        self._history = deque(maxlen=4)
+        self._stable_min_count = 3
 
         self._pinch_active = False
         self.current_gesture = GestureType.NONE

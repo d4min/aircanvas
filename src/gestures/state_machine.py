@@ -61,7 +61,7 @@ class GestureStateMachine:
         self.click_max_duration = 0.45
         self.click_velocity_threshold = -0.85
         self.click_debounce_s = 0.32
-        self.drag_hold_s = 0.34
+        self.drag_hold_s = 0.08  # reduced from 0.34 → near-instant pen start
         self.scroll_gain = 0.12
 
     def reset(self) -> GestureEvent:
@@ -95,6 +95,11 @@ class GestureStateMachine:
         right_click = False
         scroll_delta = 0
 
+        # Pen-draw posture: index+middle extended, other fingers curled, pinch active.
+        # We detect this BEFORE the generic pinch path so it gets priority.
+        other_curled = not fingers[3] and not fingers[4]
+        pen_posture = fingers[1] and other_curled  # index up, ring+pinky down
+
         if open_palm:
             # Teacher UX: an open palm is the universal safe/paused gesture.
             self.state = GestureState.PAUSED
@@ -109,7 +114,7 @@ class GestureStateMachine:
                 scroll_delta = int((self._last_scroll_y - y) * self.scroll_gain)
             self._last_scroll_y = y
             self._pinch_started_at = None
-        elif middle_pinch_ratio < self.click_enter_ratio and not index_only:
+        elif middle_pinch_ratio < self.click_enter_ratio and not pen_posture:
             self.state = GestureState.CLICK_READY
             right_click = (now - self._last_click_at) > self.click_debounce_s
             if right_click:
@@ -118,10 +123,14 @@ class GestureStateMachine:
             if self._pinch_started_at is None:
                 self._pinch_started_at = now
                 self._drag_started_at = now
-                self.state = GestureState.CLICK_READY
+                # If pen posture is already active, go straight to DRAW
+                self.state = GestureState.DRAW if pen_posture else GestureState.CLICK_READY
             else:
                 held = now - self._pinch_started_at
-                if held >= self.drag_hold_s:
+                if pen_posture:
+                    # Pen posture + pinch = draw immediately, no hold wait
+                    self.state = GestureState.DRAW
+                elif held >= self.drag_hold_s:
                     self.state = GestureState.DRAG
                 else:
                     self.state = GestureState.CLICK_READY
@@ -146,8 +155,8 @@ class GestureStateMachine:
         if self.state != GestureState.SCROLL:
             self._last_scroll_y = None
 
-        # Drawing mode intentionally maps a stable pinch-hold to DRAW for canvas UX.
-        if self.state == GestureState.DRAG and index_only:
+        # Legacy fallback: DRAG + pen posture → DRAW
+        if self.state == GestureState.DRAG and pen_posture:
             self.state = GestureState.DRAW
 
         confidence = self._confidence(hand, motion, pinch_ratio, open_palm, index_only)

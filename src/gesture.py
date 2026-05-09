@@ -14,8 +14,9 @@ class GestureRecogniser:
     def __init__(self):
         # Pinch thresholds are computed relative to hand size to be robust across
         # camera distance. We still keep absolute fallbacks for safety.
-        self._pinch_enter_ratio = 0.33
-        self._pinch_exit_ratio  = 0.42
+        # Slightly stricter pinch to avoid accidental drawing.
+        self._pinch_enter_ratio = 0.30
+        self._pinch_exit_ratio  = 0.40
 
         self._abs_pinch_enter_px = 65
         self._abs_pinch_exit_px  = 85
@@ -67,7 +68,8 @@ class GestureRecogniser:
         return self.current_gesture
 
     def _recognise_raw(self, landmarks, fingers_extended):
-        # 1) DRAW: pinch with hysteresis, normalized by hand size
+        # 1) DRAW: "pen hold" = pinch + index extended + other fingers mostly curled.
+        # This prevents accidental drawing when the hand is open or transitioning.
         pinch_distance = self._calculate_distance(landmarks[4], landmarks[8])
         hand_scale = self._hand_scale_px(landmarks)
 
@@ -85,8 +87,16 @@ class GestureRecogniser:
             if pinch_distance < enter_px:
                 self._pinch_active = True
 
-        if self._pinch_active:
+        index_extended = bool(fingers_extended[1])
+        other_extended_count = sum(1 for f in fingers_extended[2:] if f)
+        pen_hold_posture = index_extended and other_extended_count <= 1
+
+        if self._pinch_active and pen_hold_posture:
             return GestureType.DRAW
+        if self._pinch_active and not pen_hold_posture:
+            # Pinched but not in a pen posture: treat as NONE so the pen is "down".
+            # (You can still enter SELECT/ERASE once posture matches those gestures.)
+            return GestureType.NONE
         
         # check for erase gesture
         if all(fingers_extended):

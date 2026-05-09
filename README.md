@@ -1,159 +1,187 @@
-# AirCanvas (Computer Vision Mini Project)
+# AirCanvas Spatial OS
 
-AirCanvas is a student-friendly computer vision project that turns your webcam into a **gesture-controlled drawing app**. Instead of a mouse, you “draw in the air” and the system converts hand landmarks into strokes on a digital canvas.
+AirCanvas has evolved from a webcam drawing demo into a polished **touchless spatial interaction system** powered by Python, OpenCV, and MediaPipe. It combines filtered fingertip tracking, a temporal gesture state machine, futuristic OpenCV overlays, calibration controls, and an optional OS-pointer bridge for natural cursor control.
 
-Built with:
+> Design target: Apple Vision Pro-style calm interactions, Ultraleap-like stability, and a portfolio-ready architecture that can grow into learned temporal gestures.
 
-- **MediaPipe Hands**: real-time hand landmark detection (21 keypoints)
-- **OpenCV**: camera capture, rendering UI, and drawing on the canvas
-- **SpeechRecognition** (optional): simple voice commands (clear/exit/colour)
+## Highlights
 
-## Demo
+- **Smooth cursor tracking** with One Euro filtering, velocity estimation, and short-horizon motion prediction.
+- **Gesture state machine** that gates all actions through stable states: `IDLE`, `HOVER`, `POINT`, `CLICK_READY`, `CLICK`, `DRAG`, `SCROLL`, `DRAW`, and `PAUSED`.
+- **Advanced click logic** using normalized pinch distance, pinch velocity, hold duration, and debounce timing.
+- **Modern spatial UX** with fingertip glow, animated dwell rings, confidence bars, FPS telemetry, toast feedback, and raw landmark visuals removed.
+- **Air draw + erase canvas** with undo, clear, brush sizing, color palette, and voice commands.
+- **Calibration dashboard** for hand scale, sensitivity, click threshold, camera alignment, lighting status, smoothing controls, and future custom gesture capture.
+- **Optional OS controls** for cursor movement, left click, right click, drag, and scroll through `pyautogui`.
+- **AI-ready structure** with isolated tracking, smoothing, gesture, controls, camera, UI, and config modules.
 
-- **Video**: see `demo.mp4`
+## Screenshots
 
-## Quick start (one command)
+Add portfolio screenshots or GIFs here after running the app locally:
 
-```bash
-chmod +x start.sh
-./start.sh
+| Spatial dashboard | Air drawing | Calibration |
+| --- | --- | --- |
+| `images/dashboard.png` | `images/air-draw.png` | `images/calibration.png` |
+
+The existing gesture reference images remain available:
+
+- `images/pinch.png`
+- `images/select.png`
+- `images/erase.png`
+
+## Architecture
+
+```text
+src/
+├── camera/              # Threaded latest-frame camera capture
+├── controls/            # Optional OS pointer/click/drag/scroll bridge
+├── config/              # Runtime settings and calibration profiles
+├── gestures/            # Temporal gesture state machine and events
+├── smoothing/           # EMA + One Euro cursor filters and prediction
+├── tracking/            # HandFrame geometry and landmark helpers
+├── ui/                  # Premium OpenCV HUD, panels, dashboard overlay
+├── drawing.py           # Canvas, tools, undo stack
+├── hand_tracker.py      # MediaPipe wrapper without raw landmark rendering
+└── main.py              # Runtime orchestration pipeline
 ```
 
-## Installation (manual)
+```mermaid
+flowchart LR
+  Camera[ThreadedCamera] --> Tracker[MediaPipe HandTracker]
+  Tracker --> HandFrame[HandFrame geometry]
+  HandFrame --> Filter[SpatialCursorFilter]
+  HandFrame --> State[GestureStateMachine]
+  Filter --> State
+  State --> UI[Holographic UI + Dashboard]
+  State --> Canvas[DrawingCanvas]
+  State --> Controls[Optional OS PointerController]
+  Config[Calibration Settings] --> Filter
+  Config --> State
+  Config --> UI
+```
+
+## Installation
 
 ### Prerequisites
 
-- Python 3.8+
-- A webcam/camera
+- Python 3.10+
+- Webcam or external camera
+- Good front lighting for best MediaPipe confidence
+- Optional: OS packages for microphone support if using voice commands
 
 ### Setup
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+git clone https://github.com/d4min/aircanvas.git
+cd aircanvas
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### Run
+
+```bash
 python src/main.py
 ```
 
-### `pyaudio` troubleshooting (voice commands)
+## Interaction Guide
 
-Voice commands require `pyaudio`, which may need OS-level dependencies.
+| Gesture | State | Action |
+| --- | --- | --- |
+| No hand | `IDLE` | App waits without triggering actions. |
+| Open palm | `HOVER` | Hover/erase preview and safe navigation. |
+| Index finger pointing | `POINT` | Smooth cursor aiming and dwell UI selection. |
+| Thumb-index pinch begins | `CLICK_READY` | Arms click without immediately firing. |
+| Quick pinch release | `CLICK` | Debounced click event. |
+| Sustained pinch | `DRAW` / `DRAG` | Air draw in canvas or drag when OS control is enabled. |
+| Two fingers extended | `SCROLL` | Scroll delta from vertical motion. |
+| Fist | `PAUSED` | Pause mode to avoid unintended input. |
 
-- **macOS**:
+## Keyboard Controls
 
-```bash
-brew install portaudio
-python -m pip install pyaudio
+- `Q` — quit
+- `D` — toggle dashboard overlay
+- `C` — toggle calibration panel
+- `O` — toggle optional OS pointer control
+
+## Calibration
+
+Open calibration with `C` and tune the profile in `aircanvas.settings.json` as needed:
+
+```json
+{
+  "profile": {
+    "hand_scale": 1.0,
+    "sensitivity": 1.0,
+    "click_threshold": 0.30,
+    "smoothing_min_cutoff": 1.2,
+    "smoothing_beta": 0.08,
+    "camera_alignment": "centered",
+    "lighting_ok": true
+  },
+  "theme": "holographic",
+  "enable_os_control": false,
+  "enable_voice": true,
+  "enable_right_click": true,
+  "enable_scroll": true,
+  "enable_air_draw": true
+}
 ```
 
-- **Ubuntu / Debian**:
+Recommended calibration flow:
 
-```bash
-sudo apt-get update
-sudo apt-get install -y portaudio19-dev python3-dev
-python -m pip install pyaudio
-```
+1. Center the camera at eye or chest height.
+2. Open your hand at normal distance and check confidence is stable.
+3. Pinch naturally; adjust `click_threshold` if clicks feel too sensitive or too hard.
+4. Increase `smoothing_beta` for snappier motion or lower it for calmer motion.
+5. Keep OS control disabled until gesture confidence feels reliable.
 
-## How it works (computer vision pipeline)
+## Voice Commands
 
-At a high level, AirCanvas is a real-time loop:
+Voice recognition runs on a background thread when enabled:
 
-1. Read a frame from the webcam
-2. Detect the hand and extract **landmarks**
-3. Classify a **gesture state** (SELECT / DRAW / ERASE)
-4. Convert the fingertip position into **drawing actions**
-5. Render the UI overlays + composited output frame
+- “Clear” clears the canvas.
+- “Undo” restores the previous stroke.
+- “Exit” or “Quit” closes the app.
+- Color names such as “Red”, “Blue”, “Green”, “Yellow”, “White” update the brush.
 
-### Architecture diagram
+### `pyaudio` troubleshooting
 
-```mermaid
-flowchart LR
-  A[Webcam frame] --> B[Hand tracking]
-  B --> C[21 Landmarks]
-  C --> D[Gesture recogniser]
-  C --> E[Fingertip position]
-  D --> F[Action router]
-  E --> F
-  F --> G[DrawingCanvas]
-  G --> H[Composite frame]
-  H --> I[UI overlay]
-  I --> J[Display window]
-```
+- **macOS**
 
-### What “gesture recognition” means here
+  ```bash
+  brew install portaudio
+  pip install pyaudio
+  ```
 
-MediaPipe gives you landmarks; gesture recognition is the “logic layer” that turns those landmarks into discrete states:
+- **Ubuntu / Debian**
 
-- **SELECT**: point with index finger to interact with UI (colour/tool/size)
-- **DRAW**: a deliberate “pen hold” posture (pinch + index extended) to paint
-- **ERASE**: open palm to erase
+  ```bash
+  sudo apt-get update
+  sudo apt-get install -y portaudio19-dev python3-dev
+  pip install pyaudio
+  ```
 
-To make it usable in real life, the recogniser applies:
+## Roadmap
 
-- **Normalization**: thresholds relative to hand size (robust to distance)
-- **Hysteresis**: separate “enter/exit” thresholds (reduces flicker)
-- **Temporal smoothing**: stable decisions over multiple frames
+- [ ] Persist dashboard edits directly from the UI.
+- [ ] Add per-user calibration profiles.
+- [ ] Add screenshot/video capture mode for demos.
+- [ ] Add learned temporal gesture prediction.
+- [ ] Add custom gesture recording and training.
+- [ ] Add React/PyQt companion dashboard for richer controls.
+- [ ] Add multi-hand interaction and two-hand transforms.
+- [ ] Add test fixtures for synthetic landmark sequences.
 
-## Usage (gestures)
+## Contributing
 
-### Draw (pen hold)
+1. Fork the repository.
+2. Create a feature branch.
+3. Keep modules typed, focused, and independently testable.
+4. Run `python -m compileall src` before opening a PR.
+5. Include screenshots/GIFs for visible UX changes.
 
-Pinch your index finger and thumb and keep your index finger extended to draw.
+## Contributor Acknowledgment
 
-![Pinch gesture](images/pinch.png)
-
-### Select (UI interaction)
-
-Point with your index finger to select colours/tools/brush size.
-
-![Select gesture](images/select.png)
-
-### Erase
-
-Show an open palm to erase. A circle indicates eraser size.
-
-![Erase gesture](images/erase.png)
-
-### Controls
-
-- Press **`q`** to quit
-
-## Project structure (where to look first)
-
-- `src/main.py`: main loop, orchestration, UI + canvas composition
-- `src/hand_tracker.py`: MediaPipe wrapper that returns landmarks
-- `src/gesture.py`: gesture classification + smoothing/hysteresis
-- `src/drawing.py`: canvas strokes, tools (pen/eraser), clear
-- `src/ui.py`: palette/tools/slider UI + dwell selection
-- `src/config.py`: camera + tracking constants
-- `src/colours.py`: colour definitions
-
-## Ideas for students (easy extensions)
-
-- Add **save/load** (export canvas as PNG)
-- Add **shape tools** (rectangle/circle/line)
-- Add **undo/redo** (store stroke segments)
-- Add **handedness** (support left-hand mode)
-- Add a **calibration screen** (tune thresholds interactively)
-
-## Documentation site (GitHub Pages)
-
-This repo includes a MkDocs site under `docs/` and a workflow that deploys it to **GitHub Pages** on pushes to `main`.
-
-### Enable GitHub Pages
-
-1. In GitHub, go to **Settings → Pages**
-2. Under **Build and deployment**, set **Source** to **GitHub Actions**
-3. Push to `main` (or run the workflow manually via **Actions**)
-
-### Local docs preview
-
-```bash
-python -m pip install -r requirements-docs.txt
-python -m mkdocs serve
-```
-
-## Credits
-
-- Voice recognition feature: thanks to [@AlexCaranha](https://github.com/AlexCaranha)
+Special thanks to [@AlexCaranha](https://github.com/AlexCaranha) for implementing the speech recognition functionality.

@@ -26,6 +26,9 @@ from config import (
 from config.settings import AppSettings
 from controls.input_controller import ControlSettings, PointerController
 from drawing import DrawingCanvas, Tools
+from presentation import PresentationSession
+from recording import RecordingSession
+from teaching_tools import CircleClearDetector, TeachingTool, TeachingToolState
 from gestures.state_machine import GestureEvent, GestureState, GestureStateMachine
 from hand_tracker import HandTracker
 from smoothing.filters import SpatialCursorFilter
@@ -38,14 +41,14 @@ working_recognizer = False
 
 STATE_HINTS = {
     GestureState.IDLE: "Awaiting hand",
-    GestureState.HOVER: "Open palm hover",
+    GestureState.HOVER: "Ready",
     GestureState.POINT: "Point to aim / dwell-select",
     GestureState.CLICK_READY: "Pinch detected",
     GestureState.CLICK: "Click",
     GestureState.DRAG: "Drag",
-    GestureState.SCROLL: "Two-finger scroll",
+    GestureState.SCROLL: "Two-finger slide swipe",
     GestureState.DRAW: "Air draw",
-    GestureState.PAUSED: "Paused - fist gesture",
+    GestureState.PAUSED: "Paused - open palm",
 }
 
 
@@ -87,20 +90,20 @@ def composite_canvas(frame, canvas: DrawingCanvas):
     )
 
 
-def apply_canvas_interaction(canvas: DrawingCanvas, ui: UIManager, event: GestureEvent | None) -> None:
+def apply_canvas_interaction(canvas: DrawingCanvas, ui: UIManager, tools: TeachingToolState, event: GestureEvent | None) -> None:
     if event is None or event.cursor is None or event.state == GestureState.PAUSED:
         canvas.stop_drawing()
         return
 
     point = event.cursor
-    if event.state == GestureState.DRAW:
+    if event.state == GestureState.DRAW and tools.active_tool in (TeachingTool.PEN, TeachingTool.HIGHLIGHTER):
         canvas.set_tool(Tools.PEN)
-        canvas.thickness = ui.get_brush_size()
+        canvas.thickness = max(ui.get_brush_size(), 24) if tools.active_tool == TeachingTool.HIGHLIGHTER else ui.get_brush_size()
         if not canvas.drawing:
             canvas.start_drawing(point)
         else:
             canvas.draw(point)
-    elif event.state == GestureState.HOVER and event.confidence > 0.72:
+    elif event.state == GestureState.DRAW and tools.active_tool == TeachingTool.ERASER:
         canvas.set_tool(Tools.ERASER)
         canvas.eraser_thickness = ui.get_eraser_size()
         if not canvas.drawing:
@@ -111,21 +114,33 @@ def apply_canvas_interaction(canvas: DrawingCanvas, ui: UIManager, event: Gestur
         canvas.stop_drawing()
 
 
-def handle_ui_actions(ui_result: dict, canvas: DrawingCanvas, ui: UIManager) -> float | None:
+def handle_ui_actions(ui_result: dict, canvas: DrawingCanvas, ui: UIManager, tools: TeachingToolState, recorder: RecordingSession, presentation: PresentationSession) -> float | None:
     flash_until = None
     if "colour" in ui_result:
         canvas.set_colour(ui_result["colour"])
     if "tool" in ui_result:
         key = ui_result["tool"]
-        if key == "pen":
-            canvas.set_tool(Tools.PEN)
-        elif key == "eraser":
-            canvas.set_tool(Tools.ERASER)
+        if key in ("pen", "highlighter", "laser", "eraser"):
+            tools.select(key)
+            if key == "eraser":
+                canvas.set_tool(Tools.ERASER)
+            else:
+                canvas.set_tool(Tools.PEN)
         elif key == "clear":
             canvas.clear()
             flash_until = time.time() + 0.12
         elif key == "undo" and not canvas.undo():
             ui.toast("Nothing to undo", (100, 100, 100))
+        elif key == "record":
+            if recorder.is_recording:
+                saved = recorder.stop()
+                ui.toast(f"Saved {saved.name if saved else 'recording'}")
+            else:
+                path = recorder.start()
+                ui.toast(f"Recording {path.name}", (70, 70, 245))
+        elif key == "focus":
+            presentation.toggle_focus()
+            ui.toast(f"Focus mode {'on' if presentation.focus_mode else 'off'}")
     if "brush_size" in ui_result:
         canvas.thickness = ui.get_brush_size()
         canvas.eraser_thickness = ui.get_eraser_size()
@@ -171,6 +186,10 @@ def main() -> None:
     canvas = DrawingCanvas(camera.width, camera.height)
     ui = UIManager(camera.width, camera.height)
     dashboard = DashboardOverlay(camera.width, camera.height)
+    teaching_tools = TeachingToolState()
+    presentation = PresentationSession()
+    recorder = RecordingSession(camera.width, camera.height, fps=min(CAMERA_FPS, 30))
+    circle_clear = CircleClearDetector()
     fps_meter = FPSMeter()
     pointer = PointerController(ControlSettings(enabled=ENABLE_OS_CONTROL or app_settings.enable_os_control, camera_width=camera.width, camera_height=camera.height))
 
@@ -199,11 +218,21 @@ def main() -> None:
 
             is_selecting = event.state in (GestureState.POINT, GestureState.CLICK_READY, GestureState.CLICK)
             ui_result = ui.update(event.cursor, is_selecting)
-            new_flash = handle_ui_actions(ui_result, canvas, ui)
+            new_flash = handle_ui_actions(ui_result, canvas, ui, teaching_tools, recorder, presentation)
             if new_flash:
                 flash_until = new_flash
 
-            apply_canvas_interaction(canvas, ui, event)
+            slide_action = presentation.update_from_gesture(event)
+            if slide_action == "next_slide":
+                ui.toast("Next slide")
+            elif slide_action == "previous_slide":
+                ui.toast("Previous slide")
+
+            apply_canvas_interaction(canvas, ui, teaching_tools, event)
+            if circle_clear.update(event.cursor, event.state == GestureState.DRAW):
+                canvas.clear()
+                ui.toast("Circle gesture · cleared")
+                flash_until = time.time() + 0.12
             pointer.update(event)
 
             should_exit, audio_command, voice_flash = handle_voice(canvas, ui)
@@ -215,18 +244,27 @@ def main() -> None:
                 break
 
             frame = composite_canvas(frame, canvas)
-            if event.state == GestureState.HOVER and event.cursor:
-                cv2.circle(frame, event.cursor, canvas.eraser_thickness // 2, (80, 80, 255), 1)
+            if teaching_tools.active_tool == TeachingTool.LASER and event.cursor:
+                cv2.circle(frame, event.cursor, 18, (60, 60, 255), 2)
+                cv2.circle(frame, event.cursor, 4, (255, 255, 255), -1)
+            if presentation.focus_mode and event.cursor:
+                focus_overlay = np.zeros_like(frame)
+                cv2.rectangle(focus_overlay, (0, 0), (camera.width, camera.height), (0, 0, 0), -1)
+                cv2.circle(focus_overlay, event.cursor, 150, (255, 255, 255), -1)
+                mask = cv2.cvtColor(focus_overlay, cv2.COLOR_BGR2GRAY)
+                dim = cv2.addWeighted(frame, 0.35, np.zeros_like(frame), 0.65, 0)
+                frame = np.where(mask[..., None] > 0, frame, dim)
             if time.time() < flash_until:
                 flash_white(frame, alpha=0.55)
             if working_recognizer:
                 cv2.circle(frame, (camera.width // 2, 70), 10, (0, 0, 220), -1)
 
             fps = fps_meter.tick()
-            ui.draw(frame, last_audio_command, finger_tip=event.cursor, is_selecting=is_selecting, gesture_label=f"{event.label} · {STATE_HINTS[event.state]}")
+            ui.draw(frame, last_audio_command, finger_tip=event.cursor, is_selecting=is_selecting, gesture_label=f"{event.label} · {STATE_HINTS[event.state]}", recording=recorder, presentation=presentation)
             dashboard.draw(frame, event, fps, app_settings)
+            recorder.write(frame)
 
-            cv2.imshow("AirCanvas Spatial OS", frame)
+            cv2.imshow("AirCanvas Classroom", frame)
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
                 break
@@ -237,7 +275,18 @@ def main() -> None:
             if key == ord("o"):
                 pointer.settings.enabled = not pointer.settings.enabled
                 ui.toast(f"OS control {'enabled' if pointer.settings.enabled else 'disabled'}")
+            if key == ord("r"):
+                if recorder.is_recording:
+                    saved = recorder.stop()
+                    ui.toast(f"Saved {saved.name if saved else 'recording'}")
+                else:
+                    path = recorder.start()
+                    ui.toast(f"Recording {path.name}", (70, 70, 245))
+            if key == ord("p"):
+                recorder.toggle_pause()
     finally:
+        if recorder.is_recording:
+            recorder.stop()
         pointer.release()
         camera.release()
         cv2.destroyAllWindows()

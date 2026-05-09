@@ -55,7 +55,7 @@ class DashboardOverlay:
         self._metric(frame, "Gesture", event.label if event else "Idle", x0 + 118, y0 + 60, (255, 220, 120))
         conf = event.confidence if event else 0.0
         self._bar(frame, "Confidence", conf, x0 + 18, y0 + 92, panel_w - 36)
-        cv2.putText(frame, "D dashboard  C calibrate  O OS-control  Q quit", (x0 + 18, y0 + 130), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (180, 190, 200), 1, cv2.LINE_AA)
+        cv2.putText(frame, "D dashboard  C calibrate  R record  P pause  O OS-control  Q quit", (x0 + 18, y0 + 130), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (180, 190, 200), 1, cv2.LINE_AA)
         if self.calibration_mode:
             self._draw_calibration(frame, settings, x0 + 18, y0 + 165)
 
